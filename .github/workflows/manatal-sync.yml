@@ -1,5 +1,5 @@
 
-name: Sync Manatal Jobs
+name: Sync jobs.json Jobs
 
 on:
   workflow_dispatch:
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: manatal-job-sync
+  group: jobs.json-job-sync
   cancel-in-progress: false
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Download Manatal jobs
+      - name: Download jobs.json jobs
         run: |
           python <<'PY'
           import json
@@ -37,13 +37,13 @@ jobs:
           from html.parser import HTMLParser
           from urllib.parse import urlparse, urljoin, urlencode
 
-          BASE_URL = "https://api.manatal.com/open/v3/career-page/foxxenterprisellc/jobs/"
+          BASE_URL = "https://api.jobs.json.com/open/v3/career-page/foxxenterprisellc/jobs/"
 
           APPLY_URL = "https://intelliapp.driverapponline.com/c/foxxenterprisellc?r=Allison.Fox"
 
           ALLOWED_HOSTS = {
-              "api.manatal.com",
-              "core.api.manatal.com"
+              "api.jobs.json.com",
+              "core.api.jobs.json.com"
           }
 
           STATE_CODES = dict(zip(
@@ -255,7 +255,7 @@ jobs:
 
           if raw_jobs is None:
               raise RuntimeError(
-                  "Unable to verify a complete Manatal download. "
+                  "Unable to verify a complete jobs.json download. "
                   "Existing job data has been preserved."
               )
 
@@ -272,10 +272,7 @@ jobs:
                   job.get("state") or ""
               ).strip()
 
-              state = STATE_CODES.get(
-                  full_state, full_state
-              )
-
+              state = full_state
               zipcode = str(
                   job.get("zipcode") or ""
               ).strip()
@@ -333,7 +330,7 @@ jobs:
               )
 
               all_jobs.append({
-                  "id": "manatal-" + job_id,
+                  "id": "jobs.json-" + job_id,
                   "title": job.get("position_name") or "CDL-A Truck Driver",
                   "location": location or job.get("location_display") or "",
                   "city": city,
@@ -347,7 +344,7 @@ jobs:
                       zipcode
                   ] if re.fullmatch(r"\d{5}", zipcode) else [],
                   "apply": APPLY_URL,
-                  "source": "Manatal",
+                  "source": "jobs.json",
                   "active": True
               })
 
@@ -361,7 +358,7 @@ jobs:
           )
 
           with open(
-              "manatal-jobs.json",
+              "jobs.json-jobs.json",
               "w",
               encoding="utf-8"
           ) as file:
@@ -375,7 +372,7 @@ jobs:
 
           print(
               f"Successfully synchronized "
-              f"{len(all_jobs)} Manatal jobs."
+              f"{len(all_jobs)} jobs.json jobs."
           )
           PY
 
@@ -384,11 +381,11 @@ jobs:
           git config user.name "Foxx Enterprise Job Sync"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          git add manatal-jobs.json
+          git add jobs.json-jobs.json
 
           if git diff --cached --quiet; then
             echo "No job changes detected."
           else
-            git commit -m "Automatically sync Manatal job listings"
+            git commit -m "Automatically sync jobs.json job listings"
             git push
           fi
