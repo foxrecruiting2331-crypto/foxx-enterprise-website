@@ -1,1 +1,231 @@
 
+name: Sync Manatal Jobs
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: manatal-job-sync
+  cancel-in-progress: false
+
+jobs:
+  sync-jobs:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Download Manatal jobs
+        run: |
+          python <<'PY'
+          import json
+          import urllib.request
+          import re
+          import html
+          from html.parser import HTMLParser
+          from urllib.parse import urlparse, urljoin
+
+          API_URL = "https://api.manatal.com/open/v3/career-page/foxxenterprisellc/jobs/"
+          APPLY_URL = "https://intelliapp.driverapponline.com/c/foxxenterprisellc?r=Allison.Fox"
+
+          class TextParser(HTMLParser):
+              def __init__(self):
+                  super().__init__(convert_charrefs=True)
+                  self.parts = []
+                  self.skip = 0
+
+              def handle_starttag(self, tag, attrs):
+                  if tag in ("script", "style"):
+                      self.skip += 1
+                  if tag in ("p", "li", "br", "div"):
+                      self.parts.append("\n")
+
+              def handle_endtag(self, tag):
+                  if tag in ("script", "style"):
+                      self.skip = max(0, self.skip - 1)
+                  if tag in ("p", "li", "div"):
+                      self.parts.append("\n")
+
+              def handle_data(self, data):
+                  if not self.skip:
+                      self.parts.append(data)
+
+          def clean_description(value):
+              parser = TextParser()
+              parser.feed(value or "")
+              return [
+                  line.strip()
+                  for line in "".join(parser.parts).splitlines()
+                  if line.strip()
+              ]
+
+          all_jobs = []
+          seen_pages = set()
+          seen_jobs = set()
+          url = API_URL
+          expected_count = None
+
+          while url:
+              parsed = urlparse(url)
+
+              if parsed.scheme != "https" or parsed.hostname not in (
+                  "api.manatal.com",
+                  "core.api.manatal.com"
+              ):
+                  raise RuntimeError("Unexpected API URL")
+
+              if url in seen_pages:
+                  raise RuntimeError("Repeated API page")
+
+              seen_pages.add(url)
+
+              request = urllib.request.Request(
+                  url,
+                  headers={
+                      "Accept": "application/json",
+                      "User-Agent": "FoxxEnterpriseJobSync/1.0"
+                  }
+              )
+
+              with urllib.request.urlopen(request, timeout=60) as response:
+                  data = json.load(response)
+
+              if expected_count is None:
+                  expected_count = data.get("count")
+
+              results = data.get("results")
+
+              if not isinstance(results, list):
+                  raise RuntimeError("Invalid Manatal response")
+
+              for job in results:
+                  job_id = str(job["id"])
+
+                  if job_id in seen_jobs:
+                      continue
+
+                  seen_jobs.add(job_id)
+
+                  details = clean_description(
+                      job.get("description")
+                  )
+
+                  city = job.get("city") or ""
+                  state = job.get("state") or ""
+                  zipcode = str(job.get("zipcode") or "").strip()
+
+                  location = ", ".join(
+                      x for x in [city, state] if x
+                  )
+
+                  pay = next(
+                      (
+                          line for line in details
+                          if "$" in line and re.search(
+                              r"weekly|yearly|annual|hour|mile|cpm",
+                              line,
+                              re.I
+                          )
+                      ),
+                      ""
+                  )
+
+                  home = next(
+                      (
+                          line for line in details
+                          if re.search(
+                              r"\bhome\b",
+                              line,
+                              re.I
+                          )
+                      ),
+                      ""
+                  )
+
+                  freight = next(
+                      (
+                          line for line in details
+                          if re.search(
+                              r"no[- ]touch|touch freight|driver unload|unloading required",
+                              line,
+                              re.I
+                          )
+                      ),
+                      ""
+                  )
+
+                  experience = next(
+                      (
+                          line for line in details
+                          if re.search(
+                              r"\bexperience\b",
+                              line,
+                              re.I
+                          )
+                      ),
+                      ""
+                  )
+
+                  all_jobs.append({
+                      "id": "manatal-" + job_id,
+                      "title": job.get("position_name") or "CDL-A Truck Driver",
+                      "location": location or job.get("location_display") or "",
+                      "city": city,
+                      "state": state,
+                      "pay": pay,
+                      "home": home,
+                      "freight": freight,
+                      "experience": experience,
+                      "details": details,
+                      "zipCodes": [zipcode] if re.fullmatch(r"\d{5}", zipcode) else [],
+                      "apply": APPLY_URL,
+                      "source": "Manatal",
+                      "active": True
+                  })
+
+              next_url = data.get("next")
+              url = urljoin(url, next_url) if next_url else None
+
+          if expected_count is not None and len(all_jobs) != expected_count:
+              raise RuntimeError(
+                  f"Expected {expected_count} jobs but received {len(all_jobs)}"
+              )
+
+          all_jobs.sort(key=lambda job: job["id"])
+
+          with open("manatal-jobs.json", "w", encoding="utf-8") as file:
+              json.dump(
+                  all_jobs,
+                  file,
+                  indent=2,
+                  ensure_ascii=False
+              )
+              file.write("\n")
+
+          print(f"Successfully synchronized {len(all_jobs)} Manatal jobs.")
+          PY
+
+      - name: Save synchronized jobs
+        run: |
+          git config user.name "Foxx Enterprise Job Sync"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add manatal-jobs.json
+
+          if git diff --cached --quiet; then
+            echo "No job changes detected."
+          else
+            git commit -m "Automatically sync Manatal job listings"
+            git push
+          fi
+
